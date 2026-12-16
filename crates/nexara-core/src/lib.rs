@@ -18,9 +18,9 @@ pub use policy::{ActionClass, ConfirmationPolicy, EffectiveTrustPolicy, TrustPro
 pub use policy_contract::{
     ActionPattern, CapabilityPattern, MatchedPolicyRule, PolicyCondition, PolicyContract,
     PolicyDefaults, PolicyDiagnostic, PolicyDiagnosticCode, PolicyDiagnosticSeverity, PolicyEffect,
-    PolicyEvaluation, PolicyEvaluationDecision, PolicyRule, PolicySelector, PolicySource,
-    PolicySourceKind, ResourcePattern, ScopePattern, ToolPattern, matched_rules_metadata,
-    pattern_matches,
+    PolicyEvaluation, PolicyEvaluationDecision, PolicyRequestContext, PolicyRule, PolicySelector,
+    PolicySource, PolicySourceKind, ResourcePattern, ScopePattern, ToolPattern,
+    matched_rules_metadata, pattern_matches,
 };
 pub use registry::ToolRegistry;
 pub use tool::{

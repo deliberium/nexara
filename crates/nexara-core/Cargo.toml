@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "Core types, policy, registry, broker, and audit schema for Nexara"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true

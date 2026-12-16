@@ -88,7 +88,7 @@ avoid unused dependencies.
 
 ```toml
 [dependencies]
-nexara = { version = "0.1", features = ["runtime", "registry", "secrets"] }
+nexara = { version = "0.2", features = ["runtime", "registry", "secrets"] }
 ```
 
 Available facade features:
@@ -185,9 +185,22 @@ Nexara schema. Host applications can add their own keys under
 - `GET /admin/nexara/skills`
 - `POST /admin/nexara/skills/install`
 
-The server owns a default bearer-token middleware and supports development
-no-auth only when explicitly configured. Host applications with existing auth
-can call the lower-level runtime and registry contracts directly.
+Use `router_with_identity` to check each user's permissions when listing and
+calling tools. Your application verifies the user's credentials and supplies
+their permissions. Admin routes use separate credentials. The shared `router`
+grants the read scope and disables administration and self-approval.
+
+**Before upgrading**, configure separate admin credentials, migrate existing
+[skill secrets](docs/deployment.md#existing-secrets-and-file-stores) and
+[approve remote tools](docs/remote-tool-protocol.md) before calling them.
+[Policy conditions](docs/policy-authoring.md#rule-conditions) now constrain
+matching rules. The broker scores eligible tools in one batch.
+
+See the [deployment guide](docs/deployment.md) and the
+[local HTTP example](examples/local-http-server/src/main.rs).
+
+The workspace uses Rust 1.100.1 and Axum 0.8. Hosts upgrading from Axum 0.7
+should update their router and middleware dependencies together.
 
 ## Validation
 

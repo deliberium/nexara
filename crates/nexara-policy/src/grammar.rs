@@ -47,32 +47,32 @@ fn parse_clause(raw: &str) -> Option<PolicyClause> {
         return None;
     }
 
-    let deny = raw.starts_with("never ")
-        || raw.starts_with("cannot ")
-        || raw.starts_with("can't ")
-        || raw.starts_with("deny ")
-        || raw.contains(" cannot ")
-        || raw.contains(" never ");
+    let deny = words.iter().any(|word| {
+        matches!(
+            *word,
+            "never" | "cannot" | "can't" | "deny" | "not" | "don't"
+        )
+    });
     let confirm = raw.contains("confirm before") || raw.starts_with("must confirm");
     let read_only = raw.contains("read-only") || raw.contains("read only");
+
+    let effect = if deny {
+        PolicyEffect::Deny
+    } else if confirm {
+        PolicyEffect::RequireConfirmation
+    } else {
+        PolicyEffect::Allow
+    };
 
     if read_only {
         let resource = words.last().map(|word| normalize_resource(word))?;
         return Some(PolicyClause {
-            effect: PolicyEffect::Allow,
+            effect,
             resource,
             operation: "read".to_string(),
             reason: raw.to_string(),
         });
     }
-
-    let effect = if confirm {
-        PolicyEffect::RequireConfirmation
-    } else if deny {
-        PolicyEffect::Deny
-    } else {
-        PolicyEffect::Allow
-    };
 
     let meaningful = words
         .iter()
@@ -80,7 +80,17 @@ fn parse_clause(raw: &str) -> Option<PolicyClause> {
         .filter(|word| {
             !matches!(
                 *word,
-                "can" | "may" | "must" | "before" | "allow" | "deny" | "never" | "cannot" | "to"
+                "do" | "not"
+                    | "don't"
+                    | "can"
+                    | "may"
+                    | "must"
+                    | "before"
+                    | "allow"
+                    | "deny"
+                    | "never"
+                    | "cannot"
+                    | "to"
             )
         })
         .collect::<Vec<_>>();

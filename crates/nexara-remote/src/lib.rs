@@ -48,9 +48,16 @@ pub trait RemoteAuthProvider: Send + Sync {
     async fn auth_header_for(&self, endpoint: &RemoteEndpoint) -> anyhow::Result<Option<String>>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct StaticBearerAuthProvider {
     token: Option<String>,
+}
+
+impl std::fmt::Debug for StaticBearerAuthProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticBearerAuthProvider")
+            .finish_non_exhaustive()
+    }
 }
 
 impl StaticBearerAuthProvider {
@@ -72,7 +79,13 @@ pub struct HttpRemoteToolClient {
     allowed_hosts: Vec<String>,
     auth: Arc<dyn RemoteAuthProvider>,
     circuit_breakers: Arc<Mutex<HashMap<String, CircuitBreakerState>>>,
-    tool_routes: Arc<Mutex<HashMap<String, RemoteEndpoint>>>,
+    tool_routes: Arc<Mutex<HashMap<String, ToolRoute>>>,
+}
+
+struct ToolRoute {
+    approved: bool,
+    endpoint: RemoteEndpoint,
+    descriptor: ToolDescriptor,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -88,6 +101,7 @@ impl HttpRemoteToolClient {
     ) -> anyhow::Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(3))
                 .timeout(Duration::from_secs(10))
                 .build()?,
@@ -96,6 +110,24 @@ impl HttpRemoteToolClient {
             circuit_breakers: Arc::new(Mutex::new(HashMap::new())),
             tool_routes: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Bind host approval to the exact descriptor and endpoint returned by discovery.
+    /// A new client is required to replace a pinned route.
+    pub async fn approve_tool(
+        &self,
+        endpoint: &RemoteEndpoint,
+        descriptor: &ToolDescriptor,
+    ) -> anyhow::Result<()> {
+        let mut routes = self.tool_routes.lock().await;
+        let route = routes
+            .get_mut(&descriptor.name)
+            .filter(|route| {
+                route.endpoint == *endpoint && route.descriptor == *descriptor && descriptor.enabled
+            })
+            .ok_or_else(|| anyhow::anyhow!("tool does not match an enabled discovery candidate"))?;
+        route.approved = true;
+        Ok(())
     }
 
     fn validate_endpoint(&self, endpoint: &RemoteEndpoint) -> anyhow::Result<()> {
@@ -180,12 +212,44 @@ impl ToolDiscovery for HttpRemoteToolClient {
         let payload: serde_json::Value = response.json().await?;
         let mut tools: Vec<ToolDescriptor> =
             serde_json::from_value(payload.get("tools").cloned().unwrap_or_else(|| json!([])))?;
+        let mut batch = HashMap::new();
         for tool in &mut tools {
             tool.trust_tier = TrustTier::RemoteNexara;
-            self.tool_routes
-                .lock()
-                .await
-                .insert(tool.name.clone(), request.endpoint.clone());
+            nexara_core::validate_tool_descriptor(tool)?;
+            let route = ToolRoute {
+                approved: false,
+                endpoint: request.endpoint.clone(),
+                descriptor: tool.clone(),
+            };
+            anyhow::ensure!(
+                batch.insert(tool.name.clone(), route).is_none(),
+                "duplicate remote tool name"
+            );
+        }
+        // Validate the whole response under one lock before publishing any route.
+        {
+            let mut routes = self.tool_routes.lock().await;
+            let mut conflict = false;
+            for (name, route) in &batch {
+                if let Some(prior) = routes.get_mut(name) {
+                    if prior.endpoint != route.endpoint {
+                        conflict = true;
+                    } else if prior.descriptor != route.descriptor {
+                        // The approved service itself changed its contract.
+                        // Retire the binding, including for all client clones.
+                        prior.descriptor.enabled = false;
+                        prior.approved = false;
+                        conflict = true;
+                    }
+                }
+            }
+            anyhow::ensure!(
+                !conflict,
+                "remote tool conflicts with a pinned descriptor or endpoint"
+            );
+            for (name, route) in batch {
+                routes.entry(name).or_insert(route);
+            }
         }
         self.mark_success(&request.endpoint).await;
         Ok(ToolDiscoveryResponse { tools })
@@ -200,7 +264,8 @@ impl ToolExecutor for HttpRemoteToolClient {
             .lock()
             .await
             .get(&request.tool)
-            .cloned()
+            .filter(|route| route.approved && route.descriptor.enabled)
+            .map(|route| route.endpoint.clone())
             .ok_or_else(|| anyhow::anyhow!("tool route not found"))?;
         self.validate_endpoint(&endpoint)?;
         if self.is_circuit_open(&endpoint).await {

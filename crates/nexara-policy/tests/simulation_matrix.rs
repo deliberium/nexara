@@ -77,3 +77,75 @@ fn simulates_policy_against_shop_catalog() {
         SimulationDecision::MissingCapability
     );
 }
+
+#[test]
+fn negated_read_only_never_grants_access() {
+    for intent in [
+        "deny read-only orders",
+        "never read only orders",
+        "cannot read-only orders",
+        "do not read-only orders",
+    ] {
+        let contract = PolicyCompiler::default()
+            .compile(intent, Default::default())
+            .unwrap()
+            .policy;
+        let order = tool(
+            "lookup",
+            capability("orders.read", &["orders"], "read", ActionClass::Read),
+        );
+        assert_eq!(
+            contract.evaluate_tool(&order, true).decision,
+            nexara_core::PolicyEvaluationDecision::Denied,
+            "{intent}"
+        );
+    }
+}
+
+#[test]
+fn every_read_clause_requires_export_confirmation_without_granting_export() {
+    use nexara_core::PolicyEvaluationDecision::*;
+    let contract = PolicyCompiler::default()
+        .compile("read orders, read customers", Default::default())
+        .unwrap()
+        .policy;
+    for resource in ["orders", "customers"] {
+        let export = tool(
+            "export",
+            capability(
+                &format!("{resource}.export"),
+                &[resource],
+                "export",
+                ActionClass::Read,
+            ),
+        );
+        assert_eq!(
+            contract.evaluate_tool(&export, false).decision,
+            ConfirmationRequired
+        );
+        assert_eq!(
+            contract.evaluate_tool(&export, true).decision,
+            NoMatchingAllow
+        );
+    }
+}
+
+#[test]
+fn catalog_simulation_denies_missing_request_facts() {
+    let mut contract = PolicyCompiler::default()
+        .compile("read orders", Default::default())
+        .unwrap()
+        .policy;
+    contract.rules[0].condition = Some(
+        serde_json::from_value(serde_json::json!({"allowed_hosts":["orders.example"]})).unwrap(),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(tool(
+        "lookup",
+        capability("orders.read", &["orders"], "read", ActionClass::Read),
+    ));
+    assert_eq!(
+        simulate_catalog(&contract, &registry).tools[0].decision,
+        SimulationDecision::Deny
+    );
+}

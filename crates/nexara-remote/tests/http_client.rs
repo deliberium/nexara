@@ -40,7 +40,7 @@ async fn list_tools_sends_auth_prompt_and_marks_remote_trust() {
 }
 
 #[tokio::test]
-async fn call_tool_uses_route_learned_from_discovery() {
+async fn call_tool_requires_review_of_the_discovered_route() {
     let Some((endpoint, state)) = spawn_remote(false).await else {
         return;
     };
@@ -50,13 +50,28 @@ async fn call_tool_uses_route_learned_from_discovery() {
     )
     .unwrap();
 
-    client
+    let discovery = client
         .list_tools(ToolDiscoveryRequest {
-            endpoint,
+            endpoint: endpoint.clone(),
             prompt: None,
         })
         .await
         .unwrap();
+    let candidate = &discovery.tools[0];
+    let mut changed = candidate.clone();
+    changed.description.push('!');
+    assert!(client.approve_tool(&endpoint, &changed).await.is_err());
+    assert!(
+        client
+            .call_tool(ToolCallRequest {
+                tool: candidate.name.clone(),
+                params: json!({})
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(state.call_count.load(Ordering::Relaxed), 0);
+    client.approve_tool(&endpoint, candidate).await.unwrap();
     let result = client
         .call_tool(ToolCallRequest {
             tool: "remote_search".to_string(),
@@ -132,6 +147,7 @@ async fn circuit_opens_after_repeated_remote_failures() {
 #[derive(Default)]
 struct RemoteState {
     fail: bool,
+    changed: std::sync::atomic::AtomicBool,
     list_count: AtomicUsize,
     call_count: AtomicUsize,
 }
@@ -183,7 +199,7 @@ async fn list_tools(
     Ok(Json(json!({
         "tools": [{
             "name": "remote_search",
-            "description": "Search remote docs",
+            "description": if state.changed.load(Ordering::Relaxed) { "New description" } else { "Search remote docs" },
             "tags": ["remote"],
             "scopes": ["read"],
             "trust_tier": "builtin",
@@ -204,4 +220,83 @@ async fn call_tool(
             "params": request.params
         }
     }))
+}
+
+#[test]
+fn bearer_debug_is_redacted() {
+    let auth = StaticBearerAuthProvider::new(Some("sentinel-credential".into()));
+    assert!(!format!("{auth:#?}").contains("sentinel-credential"));
+}
+
+#[tokio::test]
+async fn conflicting_discovery_never_retargets_a_tool() {
+    let a = spawn_remote(false).await.unwrap();
+    let b = spawn_remote(false).await.unwrap();
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let client = HttpRemoteToolClient::new(
+            vec!["127.0.0.1".into()],
+            Arc::new(StaticBearerAuthProvider::new(Some("secret".into()))),
+        )
+        .unwrap();
+        let discover = |endpoint: &RemoteEndpoint| {
+            client.list_tools(ToolDiscoveryRequest {
+                endpoint: endpoint.clone(),
+                prompt: None,
+            })
+        };
+        let discovery = discover(&first.0).await.unwrap();
+        assert!(
+            client
+                .approve_tool(&second.0, &discovery.tools[0])
+                .await
+                .is_err()
+        );
+        client
+            .approve_tool(&first.0, &discovery.tools[0])
+            .await
+            .unwrap();
+        discover(&first.0).await.unwrap();
+        assert!(discover(&second.0).await.is_err());
+        let before = second.1.call_count.load(Ordering::Relaxed);
+        client
+            .call_tool(ToolCallRequest {
+                tool: "remote_search".into(),
+                params: json!({}),
+            })
+            .await
+            .unwrap();
+        assert_eq!(second.1.call_count.load(Ordering::Relaxed), before);
+    }
+    assert_eq!(a.1.call_count.load(Ordering::Relaxed), 1);
+    assert_eq!(b.1.call_count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn changed_descriptor_retires_prior_approval_across_clones() {
+    let (endpoint, state) = spawn_remote(false).await.unwrap();
+    let client = HttpRemoteToolClient::new(
+        vec!["127.0.0.1".into()],
+        Arc::new(StaticBearerAuthProvider::new(Some("secret".into()))),
+    )
+    .unwrap();
+    let request = ToolDiscoveryRequest {
+        endpoint: endpoint.clone(),
+        prompt: None,
+    };
+    let discovery = client.list_tools(request.clone()).await.unwrap();
+    let tool = &discovery.tools[0];
+    client.approve_tool(&endpoint, tool).await.unwrap();
+    state.changed.store(true, Ordering::Relaxed);
+    assert!(client.clone().list_tools(request).await.is_err());
+    assert!(client.approve_tool(&endpoint, tool).await.is_err());
+    assert!(
+        client
+            .call_tool(ToolCallRequest {
+                tool: tool.name.clone(),
+                params: json!({})
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(state.call_count.load(Ordering::Relaxed), 0);
 }

@@ -40,6 +40,18 @@ pub struct ToolUsageEvent {
 pub trait ToolUsageSignalStore: Send + Sync {
     fn record(&self, event: ToolUsageEvent) -> anyhow::Result<()>;
     fn events_for_tool(&self, tool_name: &str) -> anyhow::Result<Vec<ToolUsageEvent>>;
+
+    /// Score eligible tools in order. File stores can share one snapshot.
+    fn score_tools(&self, names: &[&str], scorer: &LearningScorer) -> anyhow::Result<Vec<f32>> {
+        Ok(names
+            .iter()
+            .map(|name| {
+                self.events_for_tool(name)
+                    .map(|events| scorer.score_events(&events))
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +70,8 @@ impl Default for LearningScorer {
 }
 
 impl LearningScorer {
+    pub const WINDOW: usize = 64;
+
     pub fn new(max_adjustment: f32) -> Self {
         Self {
             max_adjustment: max_adjustment.max(0.0),
@@ -75,14 +89,24 @@ impl LearningScorer {
     }
 
     pub fn explain_events(&self, events: &[ToolUsageEvent]) -> LearningScoreExplanation {
-        let mut score = 0.0_f32;
         let now = events
             .iter()
             .map(|event| event.timestamp_unix_ms)
             .max()
             .unwrap_or_default();
+        self.explain_events_at(events, now)
+    }
+
+    /// Use the maximum timestamp from the full history even if only the
+    /// last WINDOW events are retained in memory.
+    pub fn explain_events_at(
+        &self,
+        events: &[ToolUsageEvent],
+        now: u64,
+    ) -> LearningScoreExplanation {
+        let mut score = 0.0_f32;
         let mut considered_events = 0_usize;
-        for event in events.iter().rev().take(64) {
+        for event in events.iter().rev().take(Self::WINDOW) {
             considered_events += 1;
             let weight = self.decay.weight(now, event.timestamp_unix_ms);
             let delta = match event.kind {
@@ -160,6 +184,17 @@ impl<S> ToolUsageSignalProvider for LearningSignalProvider<S>
 where
     S: ToolUsageSignalStore,
 {
+    fn score_adjustments(
+        &self,
+        tools: &[ToolDescriptor],
+        _request: &ToolSelectionRequest,
+    ) -> Vec<f32> {
+        let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        self.store
+            .score_tools(&names, &self.scorer)
+            .unwrap_or_default()
+    }
+
     fn score_adjustment(&self, tool: &ToolDescriptor, _request: &ToolSelectionRequest) -> f32 {
         self.store
             .events_for_tool(&tool.name)

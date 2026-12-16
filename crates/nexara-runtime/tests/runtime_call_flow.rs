@@ -217,6 +217,9 @@ async fn policy_contract_allows_matching_read_capability() {
     )
     .with_policy_contract(orders_policy());
 
+    let scopes = vec!["read".to_owned()];
+    assert_eq!(runtime.list_tools_for_context(None, &Ctx, &scopes).len(), 1);
+    assert!(runtime.list_tools_for_context(None, &Ctx, &[]).is_empty());
     let result = runtime
         .call_tool(
             ToolCallRequest {
@@ -249,6 +252,11 @@ async fn policy_contract_denies_refund_capability() {
     .with_audit_sink(audit.clone())
     .with_policy_contract(orders_policy());
 
+    assert!(
+        runtime
+            .list_tools_for_context(None, &Ctx, &["read".to_owned()])
+            .is_empty()
+    );
     let err = runtime
         .call_tool(
             ToolCallRequest {
@@ -528,4 +536,60 @@ async fn concurrency_limit_rejects_second_call_while_first_is_running() {
     assert_eq!(err, NexaraError::ConcurrencyLimitExceeded);
     release.notify_one();
     first.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn verified_policy_uses_bound_destination_and_actual_json_size() {
+    struct BoundHost(&'static str);
+    impl nexara_runtime::TrustPolicyResolver<Ctx> for BoundHost {
+        fn resolve(&self, _: &Ctx) -> nexara_core::EffectiveTrustPolicy {
+            nexara_core::EffectiveTrustPolicy::for_profile(TrustProfile::Observe)
+        }
+        fn target_host<'a>(&'a self, _: &'a Ctx, _: &ToolDescriptor) -> Option<&'a str> {
+            Some(self.0)
+        }
+    }
+    let mut policy = orders_policy();
+    policy.rules[0].condition = Some(
+        serde_json::from_value(json!({
+            "allowed_hosts":["orders.example"],"max_payload_bytes":2
+        }))
+        .unwrap(),
+    );
+    let make = |host| {
+        NexaraRuntime::new(
+            Default::default(),
+            Arc::new(StaticToolCatalog::new(vec![semantic_descriptor(
+                "lookup",
+                "orders.read",
+                &["orders"],
+                "read",
+                ActionClass::Read,
+            )])),
+            Arc::new(EchoExecutor),
+            Arc::new(BoundHost(host)),
+        )
+        .with_verified_policy_contract(policy.clone(), |_| Ok(()))
+        .unwrap()
+    };
+    let request = |params| ToolCallRequest {
+        tool: "lookup".into(),
+        params,
+    };
+    let allowed = make("orders.example");
+    assert!(allowed.call_tool(request(json!({})), Ctx).await.is_ok());
+    assert!(matches!(
+        allowed.call_tool(request(json!({"id":7})), Ctx).await,
+        Err(NexaraError::TrustPolicyDenied(_))
+    ));
+    let denied = make("other.example");
+    assert!(
+        denied
+            .list_tools_for_context(None, &Ctx, &["read".into()])
+            .is_empty()
+    );
+    assert!(matches!(
+        denied.call_tool(request(json!({})), Ctx).await,
+        Err(NexaraError::TrustPolicyDenied(_))
+    ));
 }

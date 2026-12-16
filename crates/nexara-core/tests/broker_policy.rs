@@ -80,3 +80,49 @@ fn broker_can_select_remote_read_tools() {
     assert_eq!(selected[0].name, "remote_search");
     assert_eq!(selected[0].trust_tier, TrustTier::RemoteMcp);
 }
+
+#[test]
+fn one_learning_batch_only_sees_eligible_tools_and_remains_bounded() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Batch(Arc<AtomicUsize>);
+    impl nexara_core::ToolUsageSignalProvider for Batch {
+        fn score_adjustment(&self, _: &ToolDescriptor, _: &ToolSelectionRequest) -> f32 {
+            panic!("unexpected individual lookup")
+        }
+        fn score_adjustments(
+            &self,
+            tools: &[ToolDescriptor],
+            _: &ToolSelectionRequest,
+        ) -> Vec<f32> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(tools.len(), 2);
+            assert_eq!(tools[0].name, "a");
+            assert_eq!(tools[1].name, "b");
+            vec![f32::NAN, 100.0]
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(descriptor("a", &[]));
+    registry.register(descriptor("b", &[]));
+    let mut hidden = descriptor("private", &[]);
+    hidden.scopes = vec!["private".into()];
+    registry.register(hidden);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (tools, _) = ToolBroker::new()
+        .with_usage_signals(Box::new(Batch(count.clone())), 1.0)
+        .select_with_explanation(
+            &registry,
+            &ToolSelectionRequest {
+                prompt: String::new(),
+                scopes: vec!["read".into()],
+                max_tools: 2,
+            },
+        );
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(tools[0].descriptor.name, "b");
+    assert_eq!(tools[0].learned_adjustment, 1.0);
+    assert_eq!(tools[1].learned_adjustment, 0.0);
+}

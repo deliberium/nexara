@@ -7,17 +7,27 @@ and this project follows semantic versioning once public releases begin.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 
-- None yet.
+- Added per-user HTTP tool discovery and execution with host-verified identity, scopes, approval checks and optional audit identifiers. Admin credentials remain separate in this mode.
+
+### Security
+
+- Shared tool credentials no longer authorize administration or confirm calls. Use separate bearer credentials and migrate skill secrets to per-skill keys.
+- Remote HTTP clients require explicit `approve_tool` after host review. Conflicting discoveries and redirects are rejected. Bearer credentials are redacted from debug output.
+- Policy conditions now restrict matching rules and fail closed when required facts are absent. Negated read-only clauses deny access.
 
 ### Changed
 
-- None yet.
+- Raised the minimum Rust version to 1.100.1 and updated dependencies, including Axum 0.8, Reqwest 0.13, TOML 1.2 and ed25519-dalek 3. Hosts using exposed Axum or Ed25519 types must upgrade those dependencies. HTTP paths and JSON fields are unchanged.
+- File-backed registry and secret mutations use locked atomic replacement. JSONL ranking reads one snapshot per selection.
 
 ### Fixed
 
-- None yet.
+- Export confirmation rules are generated for every allowed read clause. The CLI and library documentation have separate build targets.
+- Direct calls now reject disabled tools. Invalid encrypted store nonce lengths return an error instead of panicking.
 
 ## [0.1.2] - 2026-10-22
 
@@ -79,7 +89,8 @@ and this project follows semantic versioning once public releases begin.
 - Release checklist for package verification and downstream host adapter validation.
 - Public documentation pass for architecture, deployment, release validation, skill manifests, remote protocol, and threat model.
 
-[Unreleased]: https://github.com/deliberium/nexara/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/deliberium/nexara/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/deliberium/nexara/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/deliberium/nexara/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/deliberium/nexara/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/deliberium/nexara/releases/tag/v0.1.0

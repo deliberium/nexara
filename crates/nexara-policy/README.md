@@ -18,3 +18,7 @@ This crate is opt-in from the `nexara` facade via the `policy` feature.
 The compiler is intentionally deterministic. It supports constrained grammar,
 host-provided aliases, stable JSON output, catalog simulation, Markdown
 explanations, and signed policy contracts for review workflows.
+
+Negated read-only clauses deny reads and searches. Each allowed read clause
+adds an export approval requirement. Approval alone grants no export access.
+Simulation denies rules that need unavailable request facts.

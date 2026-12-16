@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "Secret store contracts and local encrypted secret storage for Nexara"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
@@ -19,10 +18,9 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
 uuid.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio.workspace = true
 

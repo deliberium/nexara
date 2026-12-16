@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use nexara_core::{
     ActionClass, AuditOutcome, AuditRecord, AuditSink, EffectiveTrustPolicy, NexaraError,
-    PolicyContract, PolicyDecision, PolicyEvaluation, PolicyEvaluationDecision, ToolBroker,
-    ToolCallRequest, ToolCallResult, ToolDescriptor, ToolRegistry, ToolSelectionRequest,
-    ToolUsageSignalProvider, TracingAuditSink, TrustProfile, hash_result, matched_rules_metadata,
+    PolicyContract, PolicyDecision, PolicyEvaluation, PolicyEvaluationDecision,
+    PolicyRequestContext, ToolBroker, ToolCallRequest, ToolCallResult, ToolDescriptor,
+    ToolRegistry, ToolSelectionRequest, ToolUsageSignalProvider, TracingAuditSink, TrustProfile,
+    hash_result, matched_rules_metadata,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -84,6 +85,18 @@ pub trait HostToolExecutor<C>: Send + Sync {
 
 pub trait TrustPolicyResolver<C>: Send + Sync {
     fn resolve(&self, context: &C) -> EffectiveTrustPolicy;
+
+    /// Return the trusted destination hostname bound to this tool's executor.
+    /// Never derive this value from untrusted request parameters.
+    fn target_host<'a>(&'a self, _context: &'a C, _tool: &ToolDescriptor) -> Option<&'a str> {
+        None
+    }
+
+    /// Optional non-sensitive, opaque identifier for audit records.
+    /// Never return tokens, personal details or raw identity claims.
+    fn audit_caller<'a>(&self, _context: &'a C) -> &'a str {
+        "unknown"
+    }
 }
 
 #[async_trait]
@@ -217,7 +230,52 @@ where
     }
 
     pub fn list_tools(&self, prompt: Option<&str>, scopes: &[String]) -> Vec<ToolDescriptor> {
-        let registry = self.registry();
+        self.select_tools(self.registry(), prompt, scopes)
+    }
+
+    /// Filter by the caller's permitted actions and active policy before ranking.
+    /// Tools requiring confirmation remain discoverable. Calls recheck policy.
+    pub fn list_tools_for_context(
+        &self,
+        prompt: Option<&str>,
+        context: &C,
+        scopes: &[String],
+    ) -> Vec<ToolDescriptor> {
+        let policy = self.trust_resolver.resolve(context);
+        let mut registry = ToolRegistry::new();
+        for tool in self.registry().all() {
+            if !tool.enabled
+                || !has_scopes(&tool, scopes)
+                || Self::check_action(tool.action_class, &policy, true).is_err()
+            {
+                continue;
+            }
+            if self.policy_contract.as_ref().is_some_and(|contract| {
+                contract
+                    .evaluate_request(
+                        &tool,
+                        PolicyRequestContext {
+                            confirmed: true,
+                            payload_bytes: Some(0),
+                            target_host: self.trust_resolver.target_host(context, &tool),
+                        },
+                    )
+                    .decision
+                    != PolicyEvaluationDecision::Allowed
+            }) {
+                continue;
+            }
+            registry.register(tool);
+        }
+        self.select_tools(registry, prompt, scopes)
+    }
+
+    fn select_tools(
+        &self,
+        registry: ToolRegistry,
+        prompt: Option<&str>,
+        scopes: &[String],
+    ) -> Vec<ToolDescriptor> {
         if self.config.tool_selection_enabled && prompt.is_some() {
             self.broker.select(
                 &registry,
@@ -239,8 +297,27 @@ where
 
     pub async fn call_tool(
         &self,
+        request: ToolCallRequest,
+        context: C,
+    ) -> Result<ToolCallResult, NexaraError> {
+        self.call_inner(request, context, None).await
+    }
+
+    /// Require every scope declared by the tool, even on direct calls.
+    pub async fn call_tool_with_scopes(
+        &self,
+        request: ToolCallRequest,
+        context: C,
+        scopes: &[String],
+    ) -> Result<ToolCallResult, NexaraError> {
+        self.call_inner(request, context, Some(scopes)).await
+    }
+
+    async fn call_inner(
+        &self,
         mut request: ToolCallRequest,
         context: C,
+        scopes: Option<&[String]>,
     ) -> Result<ToolCallResult, NexaraError> {
         let started = Instant::now();
         let payload_size = serde_json::to_vec(&request.params)
@@ -254,13 +331,38 @@ where
             .get(&request.tool)
             .cloned()
             .ok_or(NexaraError::ToolNotFound)?;
+        let caller = self.trust_resolver.audit_caller(&context);
+        if !tool.enabled || scopes.is_some_and(|granted| !has_scopes(&tool, granted)) {
+            let _ = self.audit_sink.record(AuditRecord::now(
+                caller,
+                tool.name,
+                PolicyDecision::DeniedNotAllowed,
+                AuditOutcome::Rejected,
+            ));
+            return Err(NexaraError::ToolNotAllowed);
+        }
         let policy = self.trust_resolver.resolve(&context);
-        let policy_evaluation = self.evaluate_policy_contract(&tool, &request);
+        let confirmed = request
+            .params
+            .as_object_mut()
+            .and_then(|params| params.remove("_confirmed"))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let policy_evaluation = self.policy_contract.as_ref().map(|contract| {
+            contract.evaluate_request(
+                &tool,
+                PolicyRequestContext {
+                    confirmed,
+                    payload_bytes: Some(payload_size),
+                    target_host: self.trust_resolver.target_host(&context, &tool),
+                },
+            )
+        });
         if let Some(evaluation) = &policy_evaluation
             && let Some(error) = policy_error_for_evaluation(evaluation)
         {
             let mut record = AuditRecord::now(
-                "unknown",
+                caller,
                 tool.name.clone(),
                 policy_decision_for_evaluation(evaluation),
                 AuditOutcome::Rejected,
@@ -276,7 +378,17 @@ where
             let _ = self.audit_sink.record(record);
             return Err(error);
         }
-        self.enforce_policy(&tool, &mut request, &policy)?;
+        if let Err(error) = Self::check_action(tool.action_class, &policy, confirmed) {
+            let decision = match error {
+                NexaraError::ConfirmationRequired(_) => PolicyDecision::DeniedConfirmationRequired,
+                _ => PolicyDecision::DeniedTrustProfile,
+            };
+            let mut record =
+                AuditRecord::now(caller, tool.name.clone(), decision, AuditOutcome::Rejected);
+            record.duration_ms = started.elapsed().as_millis() as u64;
+            let _ = self.audit_sink.record(record);
+            return Err(error);
+        }
         let permit = self
             .call_semaphore
             .try_acquire()
@@ -298,7 +410,7 @@ where
             ),
             Err(_) => (PolicyDecision::Allowed, AuditOutcome::Error, None),
         };
-        let mut record = AuditRecord::now("unknown", tool.name.clone(), decision, outcome);
+        let mut record = AuditRecord::now(caller, tool.name.clone(), decision, outcome);
         record.duration_ms = started.elapsed().as_millis() as u64;
         record.result_hash = hash;
         if let Some(policy_evaluation) = policy_evaluation {
@@ -317,21 +429,12 @@ where
         result
     }
 
-    fn enforce_policy(
-        &self,
-        tool: &ToolDescriptor,
-        request: &mut ToolCallRequest,
+    fn check_action(
+        action: ActionClass,
         policy: &EffectiveTrustPolicy,
+        confirmed: bool,
     ) -> Result<(), NexaraError> {
-        let confirmed = request
-            .params
-            .get("_confirmed")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        if let Some(object) = request.params.as_object_mut() {
-            object.remove("_confirmed");
-        }
-        match tool.action_class {
+        match action {
             ActionClass::Read if policy.allow_read => Ok(()),
             ActionClass::Read => Err(NexaraError::TrustPolicyDenied(
                 "read tools are disabled by trust policy".to_string(),
@@ -352,22 +455,10 @@ where
             ActionClass::Execute => Ok(()),
         }
     }
+}
 
-    fn evaluate_policy_contract(
-        &self,
-        tool: &ToolDescriptor,
-        request: &ToolCallRequest,
-    ) -> Option<PolicyEvaluation> {
-        let Some(contract) = &self.policy_contract else {
-            return None;
-        };
-        let confirmed = request
-            .params
-            .get("_confirmed")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        Some(contract.evaluate_tool(tool, confirmed))
-    }
+fn has_scopes(tool: &ToolDescriptor, granted: &[String]) -> bool {
+    tool.scopes.iter().all(|scope| granted.contains(scope))
 }
 
 fn policy_error_for_evaluation(evaluation: &PolicyEvaluation) -> Option<NexaraError> {

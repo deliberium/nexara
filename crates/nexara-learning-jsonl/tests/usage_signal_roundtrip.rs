@@ -21,3 +21,39 @@ fn jsonl_store_roundtrips_and_ignores_malformed_records() {
 
     assert_eq!(store.events_for_tool("search").unwrap().len(), 1);
 }
+
+#[test]
+fn batch_matches_full_history_as_log_grows_with_out_of_order_events() {
+    use nexara_learning::{DecayConfig, LearningScorer};
+    let dir = tempfile::tempdir().unwrap();
+    let store = JsonlUsageSignalStore::new(dir.path().join("log"));
+    let scorer = LearningScorer::new(100.0).with_decay(DecayConfig {
+        half_life_ms: Some(100),
+    });
+    let names = ["second", "absent", "first"];
+    for batch in 0..3 {
+        for i in 0..100 {
+            for name in ["first", "second", "other"] {
+                store
+                    .record(ToolUsageEvent {
+                        tool_name: name.to_owned(),
+                        context: Default::default(),
+                        kind: if name == "first" {
+                            ToolUsageEventKind::Success
+                        } else {
+                            ToolUsageEventKind::Failure
+                        },
+                        timestamp_unix_ms: if i == 0 { 500 } else { batch * 100 + i },
+                        latency_ms: None,
+                    })
+                    .unwrap();
+            }
+        }
+        let scores = store.score_tools(&names, &scorer).unwrap();
+        for (name, score) in names.iter().zip(&scores) {
+            let all = store.events_for_tool(name).unwrap();
+            assert_eq!(*score, scorer.score_events(&all));
+        }
+        assert!(scores[0] < 0.0 && scores[1] == 0.0 && scores[2] > 0.0);
+    }
+}

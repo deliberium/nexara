@@ -46,6 +46,7 @@ impl Default for PolicyDefaults {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyRule {
     pub id: String,
     pub effect: PolicyEffect,
@@ -97,6 +98,7 @@ pub struct ToolPattern(pub String);
 pub struct ScopePattern(pub String);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyCondition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_confirmation: Option<bool>,
@@ -162,8 +164,68 @@ pub struct PolicyEvaluation {
     pub explanation: String,
 }
 
+/// Facts supplied by the host and runtime, never by tool arguments.
+/// Missing facts cannot satisfy a corresponding condition.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PolicyRequestContext<'a> {
+    pub confirmed: bool,
+    pub payload_bytes: Option<usize>,
+    pub target_host: Option<&'a str>,
+}
+
+impl PolicyCondition {
+    // Conditions further constrain matching rules. They cannot relax a
+    // denial, grant authority on their own, or disable another restriction.
+    fn constrain(
+        &self,
+        effect: PolicyEffect,
+        tool: &ToolDescriptor,
+        request: PolicyRequestContext<'_>,
+    ) -> PolicyEffect {
+        if effect == PolicyEffect::Deny
+            || self
+                .action_class_is
+                .is_some_and(|required| required != tool.action_class)
+            || self
+                .trust_tier_at_most
+                .is_some_and(|limit| tool.trust_tier > limit)
+            || self
+                .max_payload_bytes
+                .is_some_and(|limit| request.payload_bytes.is_none_or(|size| size > limit))
+            || (!self.allowed_hosts.is_empty()
+                && request.target_host.is_none_or(|host| {
+                    host.is_empty()
+                        || !self
+                            .allowed_hosts
+                            .iter()
+                            .any(|allowed| allowed.eq_ignore_ascii_case(host))
+                }))
+        {
+            PolicyEffect::Deny
+        } else if self.requires_confirmation == Some(true) && !request.confirmed {
+            PolicyEffect::RequireConfirmation
+        } else {
+            effect
+        }
+    }
+}
+
 impl PolicyContract {
     pub fn evaluate_tool(&self, tool: &ToolDescriptor, confirmed: bool) -> PolicyEvaluation {
+        self.evaluate_request(
+            tool,
+            PolicyRequestContext {
+                confirmed,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn evaluate_request(
+        &self,
+        tool: &ToolDescriptor,
+        request: PolicyRequestContext<'_>,
+    ) -> PolicyEvaluation {
         if self.defaults.deny_missing_capabilities && tool.capabilities.is_empty() {
             return PolicyEvaluation {
                 decision: PolicyEvaluationDecision::DescriptorMissingCapabilities,
@@ -178,10 +240,21 @@ impl PolicyContract {
         let mut matches = Vec::new();
         for rule in &self.rules {
             if rule.selector.matches_tool(tool) {
+                let effect = rule.condition.as_ref().map_or(rule.effect, |condition| {
+                    condition.constrain(rule.effect, tool, request)
+                });
                 matches.push(MatchedPolicyRule {
                     rule_id: rule.id.clone(),
-                    effect: rule.effect,
-                    reason: rule.reason.clone(),
+                    effect,
+                    reason: match effect {
+                        PolicyEffect::Deny if effect != rule.effect => {
+                            "policy condition was not satisfied".into()
+                        }
+                        PolicyEffect::RequireConfirmation if effect != rule.effect => {
+                            "policy condition requires approval".into()
+                        }
+                        _ => rule.reason.clone(),
+                    },
                 });
             }
         }
@@ -202,7 +275,7 @@ impl PolicyContract {
             .iter()
             .find(|rule| matches!(rule.effect, PolicyEffect::RequireConfirmation))
             .cloned()
-            && !confirmed
+            && !request.confirmed
         {
             return PolicyEvaluation {
                 decision: PolicyEvaluationDecision::ConfirmationRequired,

@@ -6,11 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "In-memory usage signal store for Nexara learning"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-nexara-learning = { path = "../nexara-learning", version = "0.1.2" }
+nexara-learning = { path = "../nexara-learning", version = "0.2.0" }
 

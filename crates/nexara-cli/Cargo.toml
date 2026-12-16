@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "Command-line tools for Nexara policy authoring and demos"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
@@ -14,11 +13,13 @@ categories.workspace = true
 [[bin]]
 name = "nexara"
 path = "src/main.rs"
+# The facade library also builds as nexara. Document this binary explicitly.
+doc = false
 
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
-nexara-core = { path = "../nexara-core", version = "0.1.2" }
-nexara-policy = { path = "../nexara-policy", version = "0.1.2" }
+nexara-core = { path = "../nexara-core", version = "0.2.0" }
+nexara-policy = { path = "../nexara-policy", version = "0.2.0" }
 serde_json.workspace = true
