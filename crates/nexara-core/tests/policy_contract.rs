@@ -136,3 +136,65 @@ fn missing_capability_metadata_denies_when_configured() {
     );
     assert!(evaluation.explanation.contains("semantic capability"));
 }
+
+#[test]
+fn matching_conditions_are_mandatory_and_fail_closed() {
+    use nexara_core::{PolicyEvaluationDecision::*, PolicyRequestContext};
+    let mut contract = policy();
+    contract.defaults.deny_by_default = false;
+    let rule = &mut contract.rules[0];
+    rule.condition = Some(
+        serde_json::from_value(serde_json::json!({
+            "max_payload_bytes": 4, "allowed_hosts":["tools.example"],
+            "trust_tier_at_most":"remote_nexara","action_class_is":"read",
+            "requires_confirmation":true
+        }))
+        .unwrap(),
+    );
+    let mut read = tool("lookup", "orders.read", "read");
+    let valid = PolicyRequestContext {
+        confirmed: true,
+        target_host: Some("TOOLS.example"),
+        payload_bytes: Some(4),
+    };
+    assert_eq!(contract.evaluate_tool(&read, true).decision, Denied);
+    assert_eq!(contract.evaluate_request(&read, valid).decision, Allowed);
+    assert_eq!(
+        contract
+            .evaluate_request(
+                &read,
+                PolicyRequestContext {
+                    confirmed: false,
+                    ..valid
+                }
+            )
+            .decision,
+        ConfirmationRequired
+    );
+    for bad in [
+        PolicyRequestContext {
+            payload_bytes: Some(5),
+            ..valid
+        },
+        PolicyRequestContext {
+            payload_bytes: None,
+            ..valid
+        },
+        PolicyRequestContext {
+            target_host: None,
+            ..valid
+        },
+        PolicyRequestContext {
+            target_host: Some("other.example"),
+            ..valid
+        },
+    ] {
+        assert_eq!(contract.evaluate_request(&read, bad).decision, Denied);
+    }
+    read.action_class = ActionClass::Write;
+    assert_eq!(contract.evaluate_request(&read, valid).decision, Denied);
+    read.action_class = ActionClass::Read;
+    read.trust_tier = TrustTier::Custom;
+    assert_eq!(contract.evaluate_request(&read, valid).decision, Denied);
+    assert!(serde_json::from_str::<nexara_core::PolicyCondition>(r#"{"max_bytes":1}"#).is_err());
+}

@@ -18,7 +18,7 @@ pub fn explain_contract_markdown(contract: &PolicyContract) -> String {
             .map(|pattern| pattern.0.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        output.push_str(&format!("- {effect} {capabilities} — {}\n", rule.reason));
+        output.push_str(&format!("- {effect} {capabilities} ({})\n", rule.reason));
     }
     if !contract.diagnostics.is_empty() {
         output.push_str("\n## Diagnostics\n\n");

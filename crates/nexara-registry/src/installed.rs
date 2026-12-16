@@ -32,17 +32,46 @@ impl JsonFileInstalledSkillStore {
         Self { path: path.into() }
     }
 
-    fn ensure_parent(&self) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+    /// Change only the current record's enabled bit under the writer lock.
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> anyhow::Result<bool> {
+        self.update(|records| {
+            let Some(record) = records.iter_mut().find(|record| record.metadata.id == id) else {
+                return false;
+            };
+            record.state.enabled = enabled;
+            true
+        })
+    }
+
+    fn update(
+        &self,
+        change: impl FnOnce(&mut Vec<InstalledSkillRecord>) -> bool,
+    ) -> anyhow::Result<bool> {
+        ensure_parent_dir(&self.path)?;
+        // The data file is replaced on commit. Keep the lock on a stable sibling.
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.with_added_extension("lock"))?;
+        lock.lock()?;
+        let mut records = self.list()?;
+        if !change(&mut records) {
+            return Ok(false);
         }
-        Ok(())
+        let mut next =
+            tempfile::NamedTempFile::new_in(self.path.parent().unwrap_or(Path::new(".")))?;
+        serde_json::to_writer_pretty(&mut next, &records)?;
+        next.as_file().sync_all()?;
+        next.persist(&self.path)?;
+        Ok(true)
     }
 }
 
 impl InstalledSkillStore for JsonFileInstalledSkillStore {
     fn list(&self) -> anyhow::Result<Vec<InstalledSkillRecord>> {
-        if !self.path.exists() {
+        if !self.path.try_exists()? {
             return Ok(Vec::new());
         }
         let raw = fs::read(&self.path)?;
@@ -57,20 +86,21 @@ impl InstalledSkillStore for JsonFileInstalledSkillStore {
     }
 
     fn put(&self, record: InstalledSkillRecord) -> anyhow::Result<()> {
-        self.ensure_parent()?;
-        let mut records = self.list()?;
-        records.retain(|existing| existing.metadata.id != record.metadata.id);
-        records.push(record);
-        records.sort_by(|left, right| left.metadata.id.cmp(&right.metadata.id));
-        fs::write(&self.path, serde_json::to_vec_pretty(&records)?)?;
+        self.update(|records| {
+            records.retain(|existing| existing.metadata.id != record.metadata.id);
+            records.push(record);
+            records.sort_by(|left, right| left.metadata.id.cmp(&right.metadata.id));
+            true
+        })?;
         Ok(())
     }
 
     fn remove(&self, skill_id: &str) -> anyhow::Result<()> {
-        self.ensure_parent()?;
-        let mut records = self.list()?;
-        records.retain(|existing| existing.metadata.id != skill_id);
-        fs::write(&self.path, serde_json::to_vec_pretty(&records)?)?;
+        self.update(|records| {
+            let count = records.len();
+            records.retain(|existing| existing.metadata.id != skill_id);
+            records.len() != count
+        })?;
         Ok(())
     }
 }

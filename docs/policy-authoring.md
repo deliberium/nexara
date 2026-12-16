@@ -67,3 +67,30 @@ cargo run -p policy-shop -- "reads orders, never refunds"
 
 The demo shows an order lookup being allowed, order export requiring
 confirmation, and refund creation being denied with an explanation.
+
+## Rule conditions
+
+A selector identifies the tools a rule covers. Conditions can only narrow
+access. If a matching rule fails a limit, the decision is deny even when
+another rule allows the tool. Denials always win. Unknown condition fields
+are rejected during parsing.
+
+- `action_class_is` requires that exact action.
+- `trust_tier_at_most` uses the declared order from Builtin through RemoteMcp,
+  RemoteNexara, LocalExternalProcess, WasmComponent and Custom.
+- `max_payload_bytes` bounds the compact JSON encoding of the parameters
+  received by the runtime, including any verified confirmation marker.
+- A nonempty `allowed_hosts` list requires an exact hostname match ignoring
+  ASCII case. Implement `TrustPolicyResolver::target_host` from the executor's
+  trusted routing table. Bind execution to that same destination.
+- `requires_confirmation = true` adds an approval requirement. False cannot
+  remove requirements imposed by another rule or by the runtime.
+
+Use `PolicyContract::evaluate_request` with a `PolicyRequestContext` to test
+a specific call. Catalog simulation and `evaluate_tool` deny when a required
+host or payload size is unavailable. Discovery checks potential eligibility
+with approval and an empty payload. Every call checks the actual request.
+
+For example, `deny read-only orders` denies order reads and searches.
+`read orders, read customers` generates an export approval rule for both
+resources. Under default deny, an approved export still needs an allow rule.

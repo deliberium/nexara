@@ -5,6 +5,18 @@ use std::collections::HashSet;
 
 pub trait ToolUsageSignalProvider: Send + Sync {
     fn score_adjustment(&self, tool: &ToolDescriptor, request: &ToolSelectionRequest) -> f32;
+
+    /// One adjustment per eligible candidate, in input order.
+    fn score_adjustments(
+        &self,
+        tools: &[ToolDescriptor],
+        request: &ToolSelectionRequest,
+    ) -> Vec<f32> {
+        tools
+            .iter()
+            .map(|tool| self.score_adjustment(tool, request))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +108,7 @@ impl ToolBroker {
         let prompt = request.prompt.to_lowercase();
         let granted_scopes: HashSet<&str> = request.scopes.iter().map(String::as_str).collect();
 
-        let mut scored = registry
+        let candidates = registry
             .all()
             .into_iter()
             .filter(|tool| {
@@ -104,12 +116,21 @@ impl ToolBroker {
                     && !matches!(tool.trust_tier, TrustTier::LocalExternalProcess)
                     && Self::scope_allowed(tool, &granted_scopes)
             })
+            .collect::<Vec<_>>();
+        let mut adjustments = self
+            .usage_signals
+            .as_ref()
+            .filter(|_| !candidates.is_empty())
+            .map(|signals| signals.score_adjustments(&candidates, request))
+            .unwrap_or_default()
+            .into_iter();
+        let mut scored = candidates
+            .into_iter()
             .map(|tool| {
                 let base_score = Self::score_tool_descriptor(&tool, &prompt);
-                let learned_adjustment = self
-                    .usage_signals
-                    .as_ref()
-                    .map(|signals| signals.score_adjustment(&tool, request))
+                let learned_adjustment = adjustments
+                    .next()
+                    .filter(|score| score.is_finite())
                     .unwrap_or(0.0)
                     .clamp(-self.max_learned_adjustment, self.max_learned_adjustment);
                 let final_score = base_score + learned_adjustment;

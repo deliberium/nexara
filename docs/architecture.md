@@ -54,9 +54,16 @@ or registry records without enabling those tools outside host policy.
 2. The model or server asks for visible tools with a prompt and scope set.
 3. The broker filters and ranks enabled descriptors.
 4. A tool call arrives as a typed `ToolCallRequest`.
-5. Runtime checks payload size, action class, scope, trust tier, confirmation,
-   active policy contracts, semantic capability metadata, concurrency, and host
-   allowlist where relevant.
+5. Runtime checks payload size, enablement, action permissions, confirmation,
+   active policy contracts and concurrency. Scoped calls also require every
+   declared scope. Remote clients enforce their configured host allowlists.
 6. Runtime delegates execution to the host executor or remote executor.
 7. Runtime emits an audit record with outcome, duration, result hash, matched
    policy rule IDs, and policy explanation metadata.
+
+## HTTP identity
+
+The identity-aware router asks the host to verify each tool request and
+resolve granted scopes. The runtime uses the verified context for discovery,
+action checks, optional audit attribution and execution. Admin routes have
+a separate authentication policy. See [deployment](deployment.md).

@@ -50,27 +50,29 @@ impl PolicyCompiler {
             );
         }
         let mut rules = Vec::new();
-        for (idx, clause) in parsed.clauses.iter().enumerate() {
+        for clause in &parsed.clauses {
             let capability = clause.capability();
-            let selector =
-                if matches!(clause.effect, PolicyEffect::Deny) && clause.resource == "refunds" {
-                    PolicySelector {
-                        capabilities: vec![
-                            CapabilityPattern("refunds.create".to_string()),
-                            CapabilityPattern("orders.refunds.create".to_string()),
-                        ],
-                        ..PolicySelector::default()
-                    }
-                } else {
-                    let mut capabilities = vec![CapabilityPattern(capability)];
-                    if clause.operation == "read" {
-                        capabilities.push(CapabilityPattern(format!("{}.search", clause.resource)));
-                    }
-                    PolicySelector {
-                        capabilities,
-                        ..PolicySelector::default()
-                    }
-                };
+            let selector = if matches!(clause.effect, PolicyEffect::Deny)
+                && clause.resource == "refunds"
+                && clause.operation == "create"
+            {
+                PolicySelector {
+                    capabilities: vec![
+                        CapabilityPattern("refunds.create".to_string()),
+                        CapabilityPattern("orders.refunds.create".to_string()),
+                    ],
+                    ..PolicySelector::default()
+                }
+            } else {
+                let mut capabilities = vec![CapabilityPattern(capability)];
+                if clause.operation == "read" {
+                    capabilities.push(CapabilityPattern(format!("{}.search", clause.resource)));
+                }
+                PolicySelector {
+                    capabilities,
+                    ..PolicySelector::default()
+                }
+            };
             rules.push(PolicyRule {
                 id: format!(
                     "{}-{}-{}",
@@ -87,7 +89,7 @@ impl PolicyCompiler {
                 condition: None,
                 reason: clause.reason.clone(),
             });
-            if rules[idx].effect == PolicyEffect::Allow && clause.operation == "read" {
+            if clause.effect == PolicyEffect::Allow && clause.operation == "read" {
                 rules.push(PolicyRule {
                     id: format!("confirm-{}-export", clause.resource),
                     effect: PolicyEffect::RequireConfirmation,

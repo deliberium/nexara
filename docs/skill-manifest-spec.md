@@ -39,3 +39,10 @@ irreversible = false
 
 When a runtime policy contract is active, missing semantic capability metadata is
 a denial condition.
+
+## Installed secrets
+
+The server checks each secret name against the installed skill's
+`requires_secrets` declaration for creation and deletion. Two skills declaring
+the same name have independent values. Hosts use `skill_secret_key` from
+`nexara-server` for storage lookups. The manifest format stays the same.

@@ -60,3 +60,20 @@ Nexara assumes:
 
 Please do not publish exploit details until a fix is available and maintainers
 have had a reasonable chance to coordinate downstream host updates.
+
+## User and admin access
+
+Use `router_with_identity` for individual user permissions. Verify credentials
+in the host provider and keep admin credentials separate. Never infer identity,
+scopes or consent from model output. Validate approval against an independent
+record for that user and action. Keep credentials and personal data out of
+audit identifiers. Enforce resource ownership in the executor.
+
+The shared router disables admin access and cannot approve calls. Configure
+admin credentials separately through `router_with_identity`. Keep health and
+metrics behind deployment controls. Skill secret reads and changes use the
+skill ID and declared secret name. Follow the [migration guide](docs/deployment.md)
+before upgrading a deployment that uses unqualified keys.
+
+Review each remote descriptor and endpoint before approval. Retire the
+client and all clones when replacing or revoking its approved routes.

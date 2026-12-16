@@ -44,7 +44,8 @@ fn main() -> anyhow::Result<()> {
     let metadata = parse_skill_manifest_str(MANIFEST)?;
     let digest = Sha256::digest(MANIFEST.as_bytes());
     println!("manifest id: {}", metadata.id);
-    println!("manifest sha256: {digest:x}");
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    println!("manifest sha256: {hex}");
 
     let tempdir = tempfile::tempdir()?;
     let store = JsonFileInstalledSkillStore::new(tempdir.path().join("installed-skills.json"));
